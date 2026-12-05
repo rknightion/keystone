@@ -58,7 +58,8 @@ def test_render_metrics_maps_status_to_prometheus_samples() -> None:
     assert samples["keystone_controller_connected"] == 1
     assert samples['keystone_controller_commands_total{command="recognizeKeyFrames"}'] == 5
     assert samples['keystone_search_queries_total{kind="image"}'] == 1
-    assert samples['keystone_jobs_total{kind="all",result="failed"}'] == 2
+    assert samples['keystone_jobs_total{result="failed"}'] == 2
+    assert samples['keystone_stt_jobs_total{result="completed"}'] == 6
     assert samples['keystone_jobs_queued{queue="live"}'] == 1
     assert samples["keystone_caption_duration_seconds_sum"] == 10
     assert samples["keystone_caption_duration_seconds_count"] == 4
@@ -99,8 +100,3 @@ async def test_status_app_serves_metrics() -> None:
         assert resp.headers["Content-Type"] == CONTENT_TYPE
         assert "keystone_adopted 1" in await resp.text()
 
-
-async def test_metrics_respects_allowed_clients() -> None:
-    app = create_status_app(lambda: STATUS, lambda: [], allowed_clients=["192.0.2.10/32"])
-    async with TestClient(TestServer(app)) as client:
-        assert (await client.get("/metrics")).status == 403

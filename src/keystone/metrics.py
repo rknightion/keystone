@@ -17,6 +17,10 @@ CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 Labels = Mapping[str, str]
 Sample = tuple[Labels, Any]
 
+_FEATURES = ("vision", "faces", "stt", "lpr", "enhance", "embeddings")
+_QUEUES = ("live", "retroactive", "stt")
+_RESULTS = (("completed", "Completed"), ("failed", "Failed"))
+
 
 def _escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
@@ -30,65 +34,68 @@ def _number(value: Any) -> float | None:
     return None
 
 
-def _format(value: float) -> str:
-    return str(int(value)) if value.is_integer() else repr(value)
+def _seconds(ms: Any) -> float | None:
+    number = _number(ms)
+    return None if number is None else number / 1000.0
+
+
+def _sub(mapping: Mapping[str, Any], key: str) -> Mapping[str, Any]:
+    value = mapping.get(key)
+    return value if isinstance(value, Mapping) else {}
+
+
+def _row(name: str, labels: Labels, value: float) -> str:
+    text = str(int(value)) if value.is_integer() else repr(value)
+    if not labels:
+        return f"{name} {text}"
+    label_text = ",".join(f'{k}="{_escape(str(v))}"' for k, v in labels.items())
+    return f"{name}{{{label_text}}} {text}"
 
 
 class _Exposition:
     def __init__(self) -> None:
         self._lines: list[str] = []
 
+    def _emit(self, name: str, kind: str, help_text: str, rows: list[str]) -> None:
+        if rows:
+            self._lines += [f"# HELP {name} {help_text}", f"# TYPE {name} {kind}", *rows]
+
     def family(self, name: str, kind: str, help_text: str, samples: Iterable[Sample]) -> None:
         rows = []
         for labels, raw in samples:
             value = _number(raw)
-            if value is None:
-                continue
-            label_text = ",".join(f'{k}="{_escape(str(v))}"' for k, v in labels.items())
-            rows.append(f"{name}{{{label_text}}} {_format(value)}" if label_text else f"{name} {_format(value)}")
-        if not rows:
-            return
-        self._lines += [f"# HELP {name} {help_text}", f"# TYPE {name} {kind}", *rows]
+            if value is not None:
+                rows.append(_row(name, labels, value))
+        self._emit(name, kind, help_text, rows)
 
-    def gauge(self, name: str, help_text: str, value: Any, labels: Labels | None = None) -> None:
-        self.family(name, "gauge", help_text, [(labels or {}, value)])
+    def gauge(self, name: str, help_text: str, value: Any) -> None:
+        self.family(name, "gauge", help_text, [({}, value)])
 
-    def counter(self, name: str, help_text: str, value: Any, labels: Labels | None = None) -> None:
-        self.family(name, "counter", help_text, [(labels or {}, value)])
+    def counter(self, name: str, help_text: str, value: Any) -> None:
+        self.family(name, "counter", help_text, [({}, value)])
 
     def summary(self, name: str, help_text: str, total: Any, count: Any) -> None:
         total, count = _number(total), _number(count)
-        if total is None or count is None:
-            return
-        self._lines += [
-            f"# HELP {name} {help_text}",
-            f"# TYPE {name} summary",
-            f"{name}_sum {_format(total)}",
-            f"{name}_count {_format(count)}",
-        ]
+        if total is not None and count is not None:
+            rows = [_row(f"{name}_sum", {}, total), _row(f"{name}_count", {}, count)]
+            self._emit(name, "summary", help_text, rows)
 
     def text(self) -> str:
         return "\n".join(self._lines) + "\n"
 
 
-def _ms_to_seconds(value: Any) -> float | None:
-    number = _number(value)
-    return None if number is None else number / 1000.0
-
-
 def render_metrics(status: Mapping[str, Any]) -> str:
     """Render a ``/api/status`` snapshot as Prometheus text."""
     out = _Exposition()
-    sub = lambda key: status.get(key) or {}  # noqa: E731
 
-    out.gauge(
+    out.family(
         "keystone_build_info",
+        "gauge",
         "Keystone version; always 1.",
-        1,
-        {"version": str(status.get("version") or "")},
+        [({"version": str(status.get("version") or "")}, 1)],
     )
 
-    control = sub("control")
+    control = _sub(status, "control")
     out.gauge("keystone_adopted", "1 when Protect has adopted this AI Key.", control.get("adopted"))
     out.gauge(
         "keystone_controller_connected",
@@ -104,10 +111,10 @@ def render_metrics(status: Mapping[str, Any]) -> str:
         "keystone_controller_commands_total",
         "counter",
         "Control commands received from Protect, by command.",
-        [({"command": str(cmd)}, count) for cmd, count in sorted((control.get("commands") or {}).items())],
+        [({"command": str(cmd)}, n) for cmd, n in sorted(_sub(control, "commands").items())],
     )
 
-    discovery = sub("discovery")
+    discovery = _sub(status, "discovery")
     out.counter(
         "keystone_discovery_datagrams_received_total",
         "UDP 10001 discovery datagrams received.",
@@ -124,7 +131,7 @@ def render_metrics(status: Mapping[str, Any]) -> str:
         discovery.get("socketErrors"),
     )
 
-    search = sub("search")
+    search = _sub(status, "search")
     out.gauge(
         "keystone_search_connected",
         "1 while Protect's Find Anything channel is connected.",
@@ -142,45 +149,38 @@ def render_metrics(status: Mapping[str, Any]) -> str:
     out.gauge(
         "keystone_search_semantic_index_ready",
         "1 when the semantic tag index is built.",
-        (search.get("semanticIndex") or {}).get("ready"),
+        _sub(search, "semanticIndex").get("ready"),
     )
 
-    worker = sub("worker")
+    worker = _sub(status, "worker")
     out.family(
         "keystone_jobs_queued",
         "gauge",
         "Jobs waiting, by queue.",
-        [
-            ({"queue": "live"}, worker.get("liveQueued")),
-            ({"queue": "retroactive"}, worker.get("retroactiveQueued")),
-            ({"queue": "stt"}, worker.get("sttQueued")),
-        ],
+        [({"queue": q}, worker.get(f"{q}Queued")) for q in _QUEUES],
     )
     out.family(
         "keystone_jobs_active",
         "gauge",
         "Jobs running, by queue.",
-        [
-            ({"queue": "live"}, worker.get("liveActive")),
-            ({"queue": "retroactive"}, worker.get("retroactiveActive")),
-            ({"queue": "stt"}, worker.get("sttActive")),
-        ],
+        [({"queue": q}, worker.get(f"{q}Active")) for q in _QUEUES],
     )
-    out.family(
-        "keystone_jobs_total",
-        "counter",
-        "Jobs finished, by kind and result.",
-        [
-            ({"kind": "all", "result": "completed"}, worker.get("completed")),
-            ({"kind": "all", "result": "failed"}, worker.get("failed")),
-            ({"kind": "retroactive", "result": "completed"}, worker.get("retroactiveCompleted")),
-            ({"kind": "retroactive", "result": "failed"}, worker.get("retroactiveFailed")),
-            ({"kind": "stt", "result": "completed"}, worker.get("sttCompleted")),
-            ({"kind": "stt", "result": "failed"}, worker.get("sttFailed")),
-            ({"kind": "enhance", "result": "completed"}, worker.get("enhanceCompleted")),
-            ({"kind": "enhance", "result": "failed"}, worker.get("enhanceFailed")),
-        ],
-    )
+    # All jobs, then subsets of them; the subsets overlap the total, so they are separate families.
+    for prefix, metric, help_text in (
+        ("", "keystone_jobs_total", "Jobs finished, by result."),
+        ("retroactive", "keystone_retroactive_jobs_total", "Retroactive backfill jobs finished, by result."),
+        ("stt", "keystone_stt_jobs_total", "Speech-to-text jobs finished, by result."),
+        ("enhance", "keystone_enhance_jobs_total", "Face enhancement jobs finished, by result."),
+    ):
+        out.family(
+            metric,
+            "counter",
+            help_text,
+            [
+                ({"result": result}, worker.get(prefix + suffix if prefix else result))
+                for result, suffix in _RESULTS
+            ],
+        )
     out.family(
         "keystone_retroactive_images_total",
         "counter",
@@ -193,13 +193,13 @@ def render_metrics(status: Mapping[str, Any]) -> str:
     out.summary(
         "keystone_caption_duration_seconds",
         "Time spent producing event captions.",
-        _ms_to_seconds(worker.get("captionTotalMs")),
+        _seconds(worker.get("captionTotalMs")),
         worker.get("captionCount"),
     )
     out.gauge(
         "keystone_caption_last_duration_seconds",
         "Duration of the most recent event caption.",
-        _ms_to_seconds(worker.get("lastLatencyMs")),
+        _seconds(worker.get("lastLatencyMs")),
     )
     out.gauge(
         "keystone_caption_consecutive_failures",
@@ -209,12 +209,12 @@ def render_metrics(status: Mapping[str, Any]) -> str:
     out.gauge(
         "keystone_caption_last_success_timestamp_seconds",
         "Unix time of the last successful caption.",
-        _ms_to_seconds(worker.get("captionLastSuccessAt")),
+        _seconds(worker.get("captionLastSuccessAt")),
     )
     out.gauge(
         "keystone_caption_last_error_timestamp_seconds",
         "Unix time of the last failed caption.",
-        _ms_to_seconds(worker.get("captionLastErrorAt")),
+        _seconds(worker.get("captionLastErrorAt")),
     )
     out.counter("keystone_stt_segments_total", "Speech segments transcribed.", worker.get("sttSegments"))
     out.counter("keystone_stt_empty_total", "Speech jobs that found no speech.", worker.get("sttEmpty"))
@@ -222,57 +222,47 @@ def render_metrics(status: Mapping[str, Any]) -> str:
         "keystone_lpr_total",
         "counter",
         "AI Key licence plate work, by stage.",
-        [
-            ({"stage": "events"}, worker.get("lprEvents")),
-            ({"stage": "plates"}, worker.get("lprPlates")),
-            ({"stage": "uploads"}, worker.get("lprUploads")),
-        ],
+        [({"stage": s}, worker.get(f"lpr{s.title()}")) for s in ("events", "plates", "uploads")],
     )
 
-    faces = sub("faces")
+    faces = _sub(status, "faces")
     out.counter("keystone_faces_events_scanned_total", "Events scanned for faces.", faces.get("eventsScanned"))
     out.counter("keystone_faces_matched_total", "Faces matched to a known person.", faces.get("facesMatched"))
-    out.gauge(
-        "keystone_faces_gallery_people",
-        "People in the face gallery.",
-        (faces.get("gallery") or {}).get("people"),
-    )
+    out.gauge("keystone_faces_gallery_people", "People in the face gallery.", _sub(faces, "gallery").get("people"))
 
-    out.family(
-        "keystone_feature_enabled",
-        "gauge",
-        "1 when a feature is enabled in config.",
-        [({"feature": name}, sub(name).get("enabled")) for name in _FEATURES],
-    )
-    out.family(
-        "keystone_feature_ready",
-        "gauge",
-        "1 when a feature is loaded and ready.",
-        [({"feature": name}, sub(name).get("ready")) for name in _FEATURES],
-    )
+    for key, help_text in (
+        ("enabled", "1 when a feature is enabled in config."),
+        ("ready", "1 when a feature is loaded and ready."),
+    ):
+        out.family(
+            f"keystone_feature_{key}",
+            "gauge",
+            help_text,
+            [({"feature": name}, _sub(status, name).get(key)) for name in _FEATURES],
+        )
 
-    inference = sub("inference")
-    models = sorted(inference.items())
+    models = [
+        (model, {"model": model, "provider": str(health.get("provider") or "")}, health)
+        for model, health in sorted(_sub(status, "inference").items())
+        if isinstance(health, Mapping)
+    ]
     out.family(
         "keystone_inference_runs_total",
         "counter",
         "Local model inference runs, by model and execution provider.",
-        [({"model": m, "provider": str(h.get("provider") or "")}, h.get("runs")) for m, h in models],
+        [(labels, health.get("runs")) for _, labels, health in models],
     )
     out.family(
         "keystone_inference_failures_total",
         "counter",
         "Local model inference failures, by model and execution provider.",
-        [({"model": m, "provider": str(h.get("provider") or "")}, h.get("failures")) for m, h in models],
+        [(labels, health.get("failures")) for _, labels, health in models],
     )
     out.family(
         "keystone_inference_fell_back",
         "gauge",
         "1 when a model fell back from its requested execution provider.",
-        [({"model": m}, h.get("fellBack")) for m, h in models],
+        [({"model": model}, health.get("fellBack")) for model, _, health in models],
     )
 
     return out.text()
-
-
-_FEATURES = ("vision", "faces", "stt", "lpr", "enhance", "embeddings")
