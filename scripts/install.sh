@@ -12,7 +12,7 @@
 #   KEYSTONE_CONTROLLER_IP    UniFi Protect's IPv4 address (asked on first install)
 #   KEYSTONE_VISION_PROVIDER  ollama | openai-compatible | openai | anthropic | disabled
 #   KEYSTONE_VISION_BASE_URL  Vision server URL (empty disables event descriptions for local providers)
-#   KEYSTONE_VISION_MODEL     Vision model name (default: qwen3.5:9b / gpt-4o-mini / claude-haiku-4-5)
+#   KEYSTONE_VISION_MODEL     Vision model name (default: qwen3.5:9b / gpt-4o-mini / claude-haiku-5-5)
 #   KEYSTONE_VISION_API_KEY   API key (required for openai/anthropic; optional for openai-compatible)
 #   KEYSTONE_OLLAMA_URL       Legacy fallback for KEYSTONE_VISION_BASE_URL when using Ollama
 #   KEYSTONE_STT_ENABLED      true/false — Speech-to-Text event transcripts (interactive default: Y)
@@ -193,7 +193,7 @@ keystone_collect_setup() {
         if [ "$vision_provider" = openai ]; then
           vision_model="gpt-4o-mini"
         else
-          vision_model="claude-haiku-4-5"
+          vision_model="claude-haiku-5-5"
         fi
       fi
     elif [ -z "$vision_url" ]; then
@@ -253,8 +253,8 @@ keystone_collect_setup() {
         if [ -n "$vision_api_key" ]; then
           vision_provider="anthropic"
           vision_url="https://api.anthropic.com/v1"
-          vision_model=$(ask "  Anthropic model [claude-haiku-4-5]: ")
-          vision_model=${vision_model:-claude-haiku-4-5}
+          vision_model=$(ask "  Anthropic model [claude-haiku-5-5]: ")
+          vision_model=${vision_model:-claude-haiku-5-5}
         else
           vision_provider="disabled"
         fi
