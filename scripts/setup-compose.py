@@ -42,7 +42,7 @@ CLOUD_BASE_URLS = {
 DEFAULT_MODELS = {
     "ollama": "qwen3.5:9b",
     "openai": "gpt-4o-mini",
-    "anthropic": "claude-haiku-4-5",
+    "anthropic": "claude-haiku-5-5",
 }
 OPTIONAL_FEATURES = (
     (

@@ -158,7 +158,7 @@ def test_compose_setup_interactive_openai_compatible_and_opt_ins(
     ("choice", "provider", "expected_url", "expected_model"),
     [
         ("3", "openai", "https://api.openai.com/v1", "gpt-4o-mini"),
-        ("4", "anthropic", "https://api.anthropic.com/v1", "claude-haiku-4-5"),
+        ("4", "anthropic", "https://api.anthropic.com/v1", "claude-haiku-5-5"),
     ],
 )
 def test_compose_setup_interactive_cloud_providers(
@@ -274,7 +274,7 @@ def test_compose_setup_from_env_with_features_and_cloud_provider(
     config = load_config(tmp_path / "config.yaml")
     assert config.vision.provider == "anthropic"
     assert config.vision.base_url == "https://api.anthropic.com/v1"
-    assert config.vision.model == "claude-haiku-4-5"
+    assert config.vision.model == "claude-haiku-5-5"
     assert config.vision.api_key == "sk-ant-test"
     assert config.stt.enabled is True
     assert config.lpr.enabled is True
